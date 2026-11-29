@@ -5,12 +5,7 @@ import {IERC20} from "./interfaces/IERC20.sol";
 import {IOracleFeed} from "./interfaces/IPriceOracle.sol";
 import {ICreditMarket} from "./interfaces/ILendingPool.sol";
 
-/// @title Hardened collateralized credit market paired with a validated Chainlink oracle
-/// @notice Security upgrades over the vulnerable baseline:
-///         - prices collateral via a manipulation-resistant oracle feed,
-///         - enforces reentrancy protection across all state-changing operations,
-///         - tracks aggregate collateral custody alongside aggregate debt for invariant checks,
-///         - normalizes 18-decimal oracle prices to the debt token's decimals exactly once.
+/// @title Baseline collateralized credit market (vulnerable to instantaneous spot price manipulation)
 contract HardenedCreditMarket is ICreditMarket {
     uint256 public constant BPS_SCALE = 10_000;
 
@@ -23,30 +18,12 @@ contract HardenedCreditMarket is ICreditMarket {
 
     mapping(address => uint256) public suppliedCollateral;
     mapping(address => uint256) public borrowedDebt;
-    uint256 public totalSuppliedCollateral;
     uint256 public aggregateDebt;
-
-    uint256 private entryGuard = 1;
 
     event CollateralSupplied(address indexed borrower, uint256 amount);
     event CollateralRedeemed(address indexed borrower, uint256 amount);
-    event DebtDrawn(address indexed borrower, uint256 amount, uint256 oracleRate);
+    event DebtDrawn(address indexed borrower, uint256 amount);
     event DebtSettled(address indexed borrower, uint256 amount);
-
-    error ZeroAmountProvided();
-    error InvalidRedeemAmount();
-    error InvalidMarketParameters();
-    error BorrowCapacityExceeded();
-    error MarketLiquidityInsufficient();
-    error PositionUndercollateralized();
-    error ReentrantCallBlocked();
-
-    modifier nonReentrant() {
-        if (entryGuard != 1) revert ReentrantCallBlocked();
-        entryGuard = 2;
-        _;
-        entryGuard = 1;
-    }
 
     constructor(
         address collateralAsset_,
@@ -55,9 +32,8 @@ contract HardenedCreditMarket is ICreditMarket {
         uint256 maxLtvBps_,
         uint256 liquidationLimitBps_
     ) {
-        if (maxLtvBps_ == 0 || maxLtvBps_ > liquidationLimitBps_ || liquidationLimitBps_ > BPS_SCALE) {
-            revert InvalidMarketParameters();
-        }
+        require(maxLtvBps_ > 0 && maxLtvBps_ <= liquidationLimitBps_, "INVALID_LTV_CONFIG");
+        require(liquidationLimitBps_ <= BPS_SCALE, "INVALID_LIQUIDATION_LIMIT");
         collateralAsset = IERC20(collateralAsset_);
         debtAsset = IERC20(debtAsset_);
         priceFeed = IOracleFeed(priceFeed_);
@@ -66,36 +42,34 @@ contract HardenedCreditMarket is ICreditMarket {
         debtDecimals = IERC20(debtAsset_).decimals();
     }
 
-    function supplyCollateral(uint256 amount) external nonReentrant {
-        if (amount == 0) revert ZeroAmountProvided();
+    function supplyCollateral(uint256 amount) external {
+        require(amount > 0, "ZERO_AMOUNT");
         collateralAsset.transferFrom(msg.sender, address(this), amount);
         suppliedCollateral[msg.sender] += amount;
-        totalSuppliedCollateral += amount;
         emit CollateralSupplied(msg.sender, amount);
     }
 
-    function redeemCollateral(uint256 amount) external nonReentrant {
-        if (amount == 0 || amount > suppliedCollateral[msg.sender]) revert InvalidRedeemAmount();
+    function redeemCollateral(uint256 amount) external {
+        require(amount > 0 && amount <= suppliedCollateral[msg.sender], "INVALID_REDEEM_AMOUNT");
         suppliedCollateral[msg.sender] -= amount;
-        totalSuppliedCollateral -= amount;
-        if (!_isHealthy(msg.sender)) revert PositionUndercollateralized();
+        require(_isHealthy(msg.sender), "POSITION_UNDERCOLLATERALIZED");
         collateralAsset.transfer(msg.sender, amount);
         emit CollateralRedeemed(msg.sender, amount);
     }
 
-    function drawDebt(uint256 amount) external nonReentrant {
-        if (amount == 0) revert ZeroAmountProvided();
-        if (amount > availableCredit(msg.sender)) revert BorrowCapacityExceeded();
-        if (amount > debtAsset.balanceOf(address(this))) revert MarketLiquidityInsufficient();
+    function drawDebt(uint256 amount) external {
+        require(amount > 0, "ZERO_AMOUNT");
+        require(amount <= availableCredit(msg.sender), "BORROW_CAPACITY_EXCEEDED");
+        require(amount <= debtAsset.balanceOf(address(this)), "MARKET_ILLIQUID");
 
         borrowedDebt[msg.sender] += amount;
         aggregateDebt += amount;
         debtAsset.transfer(msg.sender, amount);
-        emit DebtDrawn(msg.sender, amount, priceFeed.readPrice());
+        emit DebtDrawn(msg.sender, amount);
     }
 
-    function settleDebt(uint256 amount) external nonReentrant {
-        if (amount == 0) revert ZeroAmountProvided();
+    function settleDebt(uint256 amount) external {
+        require(amount > 0, "ZERO_AMOUNT");
         uint256 currentLiability = borrowedDebt[msg.sender];
         uint256 actualRepay = amount < currentLiability ? amount : currentLiability;
         borrowedDebt[msg.sender] = currentLiability - actualRepay;
@@ -125,7 +99,6 @@ contract HardenedCreditMarket is ICreditMarket {
     function _evaluateCollateralInDebtUnits(address borrower) internal returns (uint256) {
         uint256 collateralUnits = suppliedCollateral[borrower];
         if (collateralUnits == 0) return 0;
-
         uint256 valuation18 = (collateralUnits * priceFeed.readPrice()) / 1e18;
         if (debtDecimals < 18) return valuation18 / (10 ** (18 - debtDecimals));
         if (debtDecimals > 18) return valuation18 * (10 ** (debtDecimals - 18));

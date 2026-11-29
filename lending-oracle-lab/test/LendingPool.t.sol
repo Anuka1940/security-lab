@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity =0.8.25;
 
-import {Test} from "forge-std/Test.sol";
+import {VulnerableForkFixture} from "./BaseFork.t.sol";
+import {IERC20} from "../src/interfaces/IERC20.sol";
 import {TestToken} from "../src/mocks/MockERC20.sol";
 import {StaticPriceFeed} from "../src/mocks/MockPriceOracle.sol";
 import {VulnerableCreditMarket} from "../src/LendingPool.sol";
 
 /// @notice Standalone unit test suite verifying core lending accounting with mock assets.
-contract CreditMarketUnitSuiteTest is Test {
+contract CreditMarketUnitSuiteTest is VulnerableForkFixture {
+    uint256 internal constant DECIMAL_DOWNSCALE = 1e12;
+
     TestToken internal mockUsdc;
     TestToken internal mockWeth;
     StaticPriceFeed internal staticFeed;
@@ -15,7 +18,8 @@ contract CreditMarketUnitSuiteTest is Test {
 
     address internal userAlice = makeAddr("userAlice");
 
-    function setUp() public {
+    function setUp() public override {
+        super.setUp();
         mockUsdc = new TestToken("Mock USD Coin", "mUSDC", 6);
         mockWeth = new TestToken("Mock Wrapped Ether", "mWETH", 18);
         staticFeed = new StaticPriceFeed(address(mockWeth), address(mockUsdc), 2_000e18);
@@ -25,6 +29,24 @@ contract CreditMarketUnitSuiteTest is Test {
 
         mockUsdc.mintTo(address(market), 5_000_000e6);
         mockWeth.mintTo(userAlice, 100e18);
+    }
+
+    function test_borrowWithinLtv() public {
+        uint256 wethCollateral = 100e18;
+        uint256 oracleRate = spotFeed.readPrice();
+        uint256 valuationUsdc = (wethCollateral * oracleRate) / 1e18 / DECIMAL_DOWNSCALE;
+        uint256 creditCeiling = (valuationUsdc * MAX_LTV_BPS) / 10_000;
+        uint256 drawTarget = (creditCeiling * 5_000) / 10_000;
+
+        _supplyWeth(borrowerAlice, wethCollateral);
+        assertEq(creditMarket.availableCredit(borrowerAlice), creditCeiling);
+
+        vm.prank(borrowerAlice);
+        creditMarket.drawDebt(drawTarget);
+
+        assertEq(creditMarket.borrowedDebt(borrowerAlice), drawTarget);
+        assertEq(creditMarket.aggregateDebt(), drawTarget);
+        assertEq(IERC20(MAINNET_USDC).balanceOf(borrowerAlice), drawTarget);
     }
 
     function test_marketConfigurationParameters() public view {

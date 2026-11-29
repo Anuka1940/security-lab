@@ -4,7 +4,7 @@ pragma solidity =0.8.25;
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "../src/interfaces/IERC20.sol";
 import {ConstantProductPool} from "../src/SimpleAMM.sol";
-import {HardenedCreditMarket} from "../src/LendingPoolFix.sol";
+import {VulnerableCreditMarket } from "../src/LendingPool.sol";
 import {AtomicFlashVault} from "../src/FlashLoanPool.sol";
 import {FlashPumpExploiter} from "../src/OracleAttackReceiver.sol";
 import {ChainlinkFeedAdapter} from "../src/oracle/ChainlinkPriceOracle.sol";
@@ -35,7 +35,7 @@ abstract contract HardenedForkFixture is Test {
 
     ConstantProductPool internal ammPool;
     ChainlinkFeedAdapter internal chainlinkFeed;
-    HardenedCreditMarket internal creditMarket;
+    VulnerableCreditMarket internal creditMarket;
     AtomicFlashVault internal flashVault;
 
     function setUp() public virtual {
@@ -74,8 +74,8 @@ abstract contract HardenedForkFixture is Test {
         );
     }
 
-    function _deployCreditMarket(address oracleAddress) internal returns (HardenedCreditMarket marketInstance) {
-        marketInstance = new HardenedCreditMarket(
+    function _deployCreditMarket(address oracleAddress) internal returns (VulnerableCreditMarket  marketInstance) {
+        marketInstance = new VulnerableCreditMarket(
             MAINNET_WETH, MAINNET_USDC, oracleAddress, MAX_LTV_BPS, LIQ_THRESHOLD_BPS
         );
     }
